@@ -40,7 +40,6 @@ Thumbs.db
 # Docker
 docker-compose.override.yml
 
-documentation/
 
 # Logs
 *.log
