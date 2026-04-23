@@ -23,18 +23,19 @@ set -euo pipefail
 APP_DIR="${SIDESERVER_APP_DIR:-/opt/sideserver-prod}"
 GITHUB_REPO="${SIDESERVER_REPO:-mxtght/IPAStore}"
 STORE_DIR="/srv/store-prod"
-CONTAINER_NAME="sidestore-website-prod"
+CONTAINER_NAME="ipastore-website"
 VERSION_FILE="/etc/ipastore/prod.version"
 GIT_CREDENTIALS_FILE="/etc/ipastore/.git-credentials"
 
-# Couleurs
-C_CYAN='\033[1;36m'
-C_GREEN='\033[1;32m'
-C_YELLOW='\033[1;33m'
-C_RED='\033[1;31m'
-C_DIM='\033[2m'
-C_BOLD='\033[1m'
-C_RESET='\033[0m'
+# Couleurs. Avec $'...' les escapes sont pre-expanses en ESC reel, pour que
+# docker ps --format (qui n'interprete pas \033) les affiche correctement.
+C_CYAN=$'\033[1;36m'
+C_GREEN=$'\033[1;32m'
+C_YELLOW=$'\033[1;33m'
+C_RED=$'\033[1;31m'
+C_DIM=$'\033[2m'
+C_BOLD=$'\033[1m'
+C_RESET=$'\033[0m'
 
 info()  { printf "${C_CYAN}[mgmt]${C_RESET} %s\n" "$*"; }
 ok()    { printf "${C_GREEN}[mgmt]${C_RESET} %s\n" "$*"; }
@@ -130,10 +131,29 @@ set_image_tag() {
   fi
 }
 
+# Transition : le conteneur a ete renomme sidestore-website-prod ->
+# ipastore-website. Sur une VM bootstrappee avec l'ancien nom, le .env
+# local contient encore CONTAINER_NAME=sidestore-website-prod : docker
+# compose up rebootera l'ancien nom tant qu'on ne le rewrite pas.
+_legacy_container_name="sidestore-website-prod"
+pre_compose_up() {
+  local env_file="$APP_DIR/.env"
+  if [[ -f "$env_file" ]] && grep -q "^CONTAINER_NAME=${_legacy_container_name}$" "$env_file"; then
+    info "Migration nom du conteneur -> ${CONTAINER_NAME} (reecriture .env)"
+    sed -i -E "s|^CONTAINER_NAME=.*|CONTAINER_NAME=${CONTAINER_NAME}|" "$env_file"
+  fi
+  if docker ps -a --filter "name=^${_legacy_container_name}\$" --format "{{.Names}}" \
+       | grep -q "^${_legacy_container_name}\$"; then
+    info "Suppression de l'ancien conteneur ${_legacy_container_name}"
+    docker rm -f "${_legacy_container_name}" >/dev/null || true
+  fi
+}
+
 # ────── Commandes conteneur ──────
 
 cmd_start() {
   info "Demarrage ($APP_DIR)"
+  pre_compose_up
   (cd "$APP_DIR" && docker compose up -d --build)
   docker ps --filter "name=$CONTAINER_NAME" --format "  {{.Names}}  {{.Status}}  {{.Ports}}"
 }
@@ -145,11 +165,16 @@ cmd_stop() {
 
 cmd_restart() {
   info "Redemarrage (force-recreate)"
+  pre_compose_up
   (cd "$APP_DIR" && docker compose up -d --build --force-recreate)
   docker ps --filter "name=$CONTAINER_NAME" --format "  {{.Names}}  {{.Status}}  {{.Ports}}"
 }
 
 cmd_logs() {
+  if ! docker ps --filter "name=$CONTAINER_NAME" --format "{{.Names}}" | grep -q "^$CONTAINER_NAME$"; then
+    err "Conteneur $CONTAINER_NAME non demarre. Lance-le d'abord (option Start)."
+    return 1
+  fi
   info "Logs (Ctrl+C pour sortir)"
   (cd "$APP_DIR" && docker compose logs -f --tail=200)
 }
@@ -202,6 +227,7 @@ cmd_pull_rolling() {
   local sha; sha="$(git "${GIT_SAFE[@]}" -C "$APP_DIR" rev-parse --short HEAD)"
   local tag="rolling-${branch}-${sha}"
   set_image_tag "$tag"
+  pre_compose_up
   (cd "$APP_DIR" && docker compose up -d --build)
   write_version_file "$tag"
   ok "Mis a jour : $tag"
@@ -221,6 +247,7 @@ cmd_pull_branch() {
   local sha; sha="$(git "${GIT_SAFE[@]}" -C "$APP_DIR" rev-parse --short HEAD)"
   local tag="rolling-${branch}-${sha}"
   set_image_tag "$tag"
+  pre_compose_up
   (cd "$APP_DIR" && docker compose up -d --build)
   write_version_file "$tag"
   ok "Deploye : $tag"
@@ -269,6 +296,7 @@ cmd_choose_release() {
     && git_auth fetch --tags --prune origin \
     && git "${GIT_SAFE[@]}" checkout --force "$target")
   set_image_tag "$target"
+  pre_compose_up
   (cd "$APP_DIR" && docker compose up -d --build)
   write_version_file "$target"
   ok "Deploye : $target"
@@ -304,19 +332,36 @@ cmd_schema_update() {
   local py_script='
 import sys
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.schema import CreateColumn
 
 import app.models  # noqa: F401  force limport de tous les modeles
 from app.db import Base, get_engine
 from app.db_config import is_configured
 
+
+def die(msg, code=1):
+    print(f"ERREUR: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
 if not is_configured():
-    print("BDD non configuree (ouvre /setup/database dabord)", file=sys.stderr)
-    sys.exit(1)
+    die("BDD non configuree (ouvre /setup/database dabord)")
 
 engine = get_engine()
-insp = inspect(engine)
-existing = set(insp.get_table_names())
+try:
+    insp = inspect(engine)
+    existing = set(insp.get_table_names())
+except OperationalError as e:
+    orig = getattr(e, "orig", None)
+    if orig is not None and getattr(orig, "args", None):
+        a = orig.args
+        if len(a) >= 2 and isinstance(a[0], int):
+            die(f"BDD injoignable -- MySQL {a[0]}: {a[1]}")
+        die(f"BDD injoignable -- {orig}")
+    die(f"BDD injoignable -- {e}")
+except Exception as e:
+    die(f"Inspection BDD echouee -- {type(e).__name__}: {e}")
 
 missing_tables = [t for t in Base.metadata.sorted_tables if t.name not in existing]
 missing_columns = []
@@ -355,10 +400,10 @@ for table, col in missing_columns:
         rc = 2
 sys.exit(rc)
 '
-  if docker exec -i "$CONTAINER_NAME" python -c "$py_script"; then
+  if docker exec -i "$CONTAINER_NAME" python -c "$py_script" 2>&1; then
     ok "Synchronisation schema terminee"
   else
-    err "Synchronisation schema echouee (voir erreurs ci-dessus)"
+    err "Synchronisation schema echouee (voir message ci-dessus)"
     return 1
   fi
 }
@@ -387,6 +432,7 @@ cmd_update_release() {
     && git_auth fetch --tags --prune origin \
     && git "${GIT_SAFE[@]}" checkout --force "$latest")
   set_image_tag "$latest"
+  pre_compose_up
   (cd "$APP_DIR" && docker compose up -d --build)
   write_version_file "$latest"
   ok "Deploye : $latest"
