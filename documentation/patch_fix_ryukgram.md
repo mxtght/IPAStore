@@ -1,16 +1,16 @@
-# `fix_ipa_extensions.py` — nettoyage des extensions d'app
+# `fix_ryukgram.py` — nettoyage des extensions d'app
 
 Patch léger qui traite l'erreur d'installation SideStore `Mismatched bundle IDs` sans toucher au moindre Mach-O. **Remplace l'IPA d'origine en place.**
 
 ```bash
-python3 fix_ipa_extensions.py -s /chemin/vers/app.ipa
+python3 fix_ryukgram.py -s /chemin/vers/app.ipa
 ```
 
 ---
 
 ## Place dans la famille des patchs
 
-| Étape | `fix_ipa.py` | `fix_ipa_scinsta.py` | `fix_ipa_extensions.py` |
+| Étape | `fix_ipa.py` | `fix_ipa_scinsta.py` | `fix_ryukgram.py` |
 |---|---|---|---|
 | Re-layout `__LINKEDIT` des Mach-O | oui | oui | non |
 | Suppression de `Extensions/` | non | oui | oui |

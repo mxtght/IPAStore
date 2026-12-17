@@ -1,5 +1,5 @@
 """
-fix_ipa_extensions.py — nettoie les extensions d'app d'un IPA pour SideStore.
+fix_ryukgram.py — nettoie les extensions d'app d'un IPA pour SideStore.
 
 Corrige l'erreur d'installation :
 
@@ -35,7 +35,7 @@ Mach-O. Si l'IPA a aussi besoin du re-layout __LINKEDIT (assertion ldid),
 enchainer avec fix_ipa.py.
 
 Usage :
-    python3 fix_ipa_extensions.py -s /chemin/vers/app.ipa
+    python3 fix_ryukgram.py -s /chemin/vers/app.ipa
 
 L'IPA d'origine est remplace en place par la version nettoyee. Si rien
 n'est a nettoyer, le fichier n'est pas reecrit.
