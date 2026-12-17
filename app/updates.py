@@ -72,8 +72,23 @@ def read_current_version() -> Optional[str]:
         return None
 
 
-def fetch_latest_release() -> Optional[str]:
-    """Call GitHub API and return the tag_name of the latest release, or None."""
+# Motif renvoye quand le depot repond correctement mais n'a aucune release.
+# Distinct d'une panne : c'est l'etat normal d'un depot neuf et d'une VM dev
+# deployee en rolling. Voir _compute_status.
+NO_RELEASE = "no-release"
+
+
+def fetch_latest_release() -> tuple[Optional[str], Optional[str]]:
+    """Interroge l'API GitHub. Retourne (tag, echec).
+
+    `tag` est le tag_name de la derniere release, ou None.
+    `echec` vaut None en cas de succes, NO_RELEASE si le depot repond mais
+    n'a publie aucune release, sinon un message decrivant la panne.
+
+    La distinction compte : un 404 sur /releases/latest est une reponse
+    valide du serveur, pas une erreur. Les confondre faisait afficher un
+    bandeau rouge permanent sur un depot sain mais sans release.
+    """
     url = f"https://api.github.com/repos/{Config.GITHUB_REPO}/releases/latest"
     headers = {
         "Accept": "application/vnd.github+json",
@@ -87,18 +102,30 @@ def fetch_latest_release() -> Optional[str]:
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         tag = data.get("tag_name")
-        return tag if isinstance(tag, str) and tag else None
+        if isinstance(tag, str) and tag:
+            return tag, None
+        return None, "réponse GitHub sans tag_name"
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return None  # no release published
+            # Depot joignable, simplement aucune release publiee. Un depot
+            # introuvable (mauvais slug) repond aussi 404 : on le signale
+            # dans le message pour que les deux cas restent distinguables.
+            logger.info("Aucune release publiée sur %s", Config.GITHUB_REPO)
+            return None, NO_RELEASE
+        if e.code in (401, 403):
+            # Typiquement un PAT revoque ou sans droit sur le depot : le
+            # token est lu depuis /etc/ipastore/.git-credentials et envoye
+            # en Bearer meme quand le depot est public.
+            logger.warning("GitHub API HTTP %s on %s (token invalide ?)", e.code, url)
+            return None, f"HTTP {e.code} : jeton GitHub refusé"
         logger.warning("GitHub API HTTP %s on %s", e.code, url)
-        return None
+        return None, f"HTTP {e.code}"
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         logger.warning("GitHub API error: %s", e)
-        return None
+        return None, f"réseau : {e}"
     except (json.JSONDecodeError, KeyError) as e:
         logger.warning("GitHub API parse error: %s", e)
-        return None
+        return None, f"réponse illisible : {e}"
 
 
 @dataclass
@@ -107,7 +134,13 @@ class UpdateStatus:
     latest: Optional[str]
     update_available: bool
     checked_at: float = field(default_factory=time.time)
+    # Panne reelle, a afficher comme telle. Reste None quand le depot
+    # repond normalement mais n'a aucune release.
     error: Optional[str] = None
+    # Motif machine-readable quand aucune version cible n'a pu etre
+    # determinee : NO_RELEASE, ou le meme texte que `error`. Permet a l'UI
+    # de distinguer un etat sain d'une panne sans parser le message.
+    reason: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -116,6 +149,7 @@ class UpdateStatus:
             "update_available": self.update_available,
             "checked_at": self.checked_at,
             "error": self.error,
+            "reason": self.reason,
         }
 
 
@@ -126,13 +160,19 @@ _cache: Optional[UpdateStatus] = None
 
 def _compute_status() -> UpdateStatus:
     current = read_current_version()
-    latest = fetch_latest_release()
+    latest, failure = fetch_latest_release()
     if latest is None:
+        # Un depot sans release n'est pas en panne : c'est l'etat d'un
+        # depot neuf, et le cas permanent d'une VM dev deployee en rolling
+        # (le deploiement y passe par `website-management pull`, pas par
+        # les releases). On laisse donc `error` vide pour ce cas et on ne
+        # renseigne que `reason`, charge a l'UI de l'afficher sobrement.
         return UpdateStatus(
             current=current,
             latest=None,
             update_available=False,
-            error="no-release-or-api-error",
+            error=None if failure == NO_RELEASE else failure,
+            reason=failure,
         )
     available = version_gt(latest, current or "")
     return UpdateStatus(

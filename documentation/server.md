@@ -183,7 +183,25 @@ Comparaison via `sort -V` (bash) ou tuple d'entiers (Python) : `v1.9 < v1.10`, `
 
 ### Mode dev (branche `dev`)
 
-Rolling : pas de check de version. `update` fait `git pull` + rebuild. `/etc/ipastore/prod.version` contient `rolling-<sha court>`. `/settings/updates/check` côté dev renvoie toujours `rolling=true, update_available=false` → le bouton "Appliquer" reste grisé dans l'UI.
+Rolling : `update` fait `git pull` + rebuild, et `/etc/ipastore/prod.version` contient `rolling-<branche>-<sha court>`.
+
+Attention, seul le script fait ce cas particulier : `website-management check` renvoie `update_available=0, reason=dev-is-rolling` sur une branche dev. L'app web, elle, interroge toujours `/releases/latest` quelle que soit la branche checkoutée (voir l'en-tête de [`app/updates.py`](../app/updates.py)). Sur une VM dev, la carte Mises à jour de `/settings` compare donc une version `rolling-dev-<sha>` à un tag de release, ce qui n'a pas de sens : la comparaison numérique ignore le préfixe `rolling-`, le tag ressort toujours comme supérieur et la carte annonce en permanence une mise à jour disponible. Cliquer sur « Appliquer » reste cohérent malgré tout, puisque le flag déclenche `website-management update`, qui redescend sur `cmd_pull_rolling` en mode dev et fait bien un pull de la branche.
+
+### États retournés par `/settings/updates/check`
+
+| Champ | Sens |
+|---|---|
+| `current` | contenu de `/etc/ipastore/prod.version` |
+| `latest` | `tag_name` de la dernière release, `null` si indéterminable |
+| `update_available` | `latest > current` |
+| `error` | panne réelle uniquement : jeton refusé, réseau, réponse illisible. `null` sinon |
+| `reason` | motif machine-readable quand `latest` est `null` : `no-release`, ou le même texte que `error` |
+
+La distinction `error` / `reason` existe parce qu'un dépôt sans release publiée répond `404` sur `/releases/latest`, ce qui est une réponse valide et non une panne. C'est l'état normal d'un dépôt neuf. L'UI affiche ce cas en bandeau informatif, et réserve le bandeau rouge aux vraies pannes.
+
+> Un dépôt introuvable (mauvais slug dans `IPASTORE_GITHUB_REPO`) répond lui aussi `404` et se présente donc comme `no-release`. Si la carte affiche « aucune release » alors que le dépôt en a, vérifier le slug avant tout.
+
+> Un `401` ou `403` signale presque toujours un PAT périmé dans `/etc/ipastore/.git-credentials` : il est envoyé en en-tête `Authorization` même quand le dépôt est public, donc un jeton révoqué casse le check d'un dépôt pourtant lisible sans authentification. Sur un dépôt public, le fichier peut simplement être retiré.
 
 ### Flux via CLI
 

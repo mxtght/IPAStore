@@ -337,11 +337,20 @@
     }
 
     function render(s) {
+      const noRelease = s.reason === 'no-release';
       curEl.textContent = s.current || '<aucune>';
-      latEl.textContent = s.latest || '<non disponible>';
+      latEl.textContent = s.latest || (noRelease ? '<aucune release>' : '<non disponible>');
       chkEl.textContent = fmtTs(s.checked_at);
       if (s.error) {
         showBanner('error', 'Erreur : ' + s.error);
+        applyBtn.disabled = true;
+        return;
+      }
+      // Depot joignable mais sans release publiee : etat sain, pas une
+      // panne. C'est le cas permanent d'une VM dev, qui se deploie en
+      // rolling via website-management et non par les releases.
+      if (noRelease) {
+        showBanner('info', "Aucune release publiée sur le dépôt : rien à appliquer tant qu'une version n'est pas taguée.");
         applyBtn.disabled = true;
         return;
       }

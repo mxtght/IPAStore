@@ -111,8 +111,9 @@ async def _update_check_loop() -> None:
         try:
             status = await asyncio.to_thread(get_status, True)
             logger.info(
-                "update-check current=%s latest=%s available=%s",
+                "update-check current=%s latest=%s available=%s reason=%s",
                 status.current, status.latest, status.update_available,
+                status.reason or "-",
             )
         except Exception:
             logger.exception("update-check failed")
